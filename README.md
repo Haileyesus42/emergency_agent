@@ -1,175 +1,127 @@
 # Emergency Agent
 
-A comprehensive emergency management system with integrated communication channels for travelers and emergency contacts.
+A travel-safety prototype: one SOS press reaches the traveller's emergency contacts by voice call and WhatsApp, with the traveller's profile, location, and trip details attached.
 
-## Overview
+Built for people travelling alone or abroad — the contact who answers needs to know who is in trouble, where they are, and how to reach them, without the traveller having to type any of it under stress.
 
-Emergency Agent is a multi-channel emergency response system that allows users to quickly trigger alerts through various channels including WhatsApp, voice calls, and web interfaces. The system automatically notifies emergency contacts and provides location information to facilitate rapid assistance.
+> **Relationship to the LiveKit pipeline:** this repository is the original, VAPI-based implementation of the emergency calling flow. The outbound voice path has since been re-engineered in [`livekit_emergency_agent`](https://github.com/Haileyesus42/livekit_emergency_agent) (LiveKit + Telnyx, staged conversational agent, retry and SMS fallback). That repository is the current voice implementation; this one remains the reference for the data model, the web client, and the Flutter app.
 
-## Features
+---
 
-- Multi-channel emergency signaling (WhatsApp, voice calls, web interface)
-- Real-time location tracking
-- User profile management
-- Emergency contact management
-- Automated notifications to emergency contacts
-- Integration with Twilio and VAPI for voice services
-- Secure authentication system
+## Contents
 
-## Tech Stack
+- [What it does](#what-it-does)
+- [Architecture](#architecture)
+- [Repository layout](#repository-layout)
+- [Quick start](#quick-start)
+- [API](#api)
+- [Configuration](#configuration)
+- [Demo data](#demo-data)
+- [Further documentation](#further-documentation)
 
-- **Backend**: Python FastAPI
-- **Frontend**: HTML/CSS/JavaScript (with potential Flutter mobile app)
-- **Database**: SQLite (can be extended to PostgreSQL/MySQL)
-- **Communication**: Twilio API, WhatsApp Business API
-- **Voice Services**: VAPI (Voice Application Platform)
+---
 
-## Project Structure
+## What it does
+
+- **SOS from the app or web client.** A single action posts an emergency signal for the signed-in traveller.
+- **Richer context than a phone call.** The backend assembles a structured briefing — traveller identity, last known location and GPS fix, hotel, current trip, and the ordered contact list — before any message is sent.
+- **Multi-channel delivery.** A voice call via VAPI using that briefing, plus a WhatsApp message via Twilio for contacts who cannot answer.
+- **Emergency log.** Every trigger is recorded with its call SID and delivery outcome, so the response can be reviewed afterwards.
+- **Profile and contact management.** Travellers maintain their own details and an ordered list of emergency contacts; the Flutter app and the web client share the same API.
+
+## Architecture
 
 ```
-emergency_agent/
-├── backend/                  # FastAPI backend
-│   ├── database/             # Database setup
-│   ├── models/               # ORM models
-│   ├── routes/               # API route definitions
-│   ├── schemas/              # Pydantic schemas
-│   ├── services/             # Business logic
-│   ├── main.py              # Main application entry point
-│   └── requirements.txt     # Python dependencies
-├── frontend/                 # Frontend assets
-│   ├── index.html           # Main landing page
-│   ├── profile.html         # Profile management page
-│   ├── contacts.html        # Emergency contacts page
-│   ├── app.js               # JavaScript functionality
-│   └── style.css            # Styling
-├── docs/                     # Documentation
-├── scripts/                  # Utility scripts
-├── .env.example            # Example environment variables
-├── README.md               # This file
-└── requirements.txt        # Root dependencies
+Flutter app (emergency_app/)      Web client (frontend/)
+              └────────────┬───────────────┘
+                           ▼
+              FastAPI backend (backend/)
+        auth · profile · contacts · emergency log
+                           │
+             ┌─────────────┴─────────────┐
+             ▼                           ▼
+     VAPI (voice call)          Twilio (WhatsApp)
+             │                           │
+             └────────► emergency contact ◄┘
 ```
 
-## Setup Instructions
+SQLite by default via SQLAlchemy; swap `DATABASE_URL` for Postgres without code changes.
 
-### Prerequisites
+## Repository layout
 
-- Python 3.8+
-- Node.js (for frontend development)
-- Twilio account
-- VAPI account (optional)
-- Ngrok account (for local development)
+```
+backend/
+  main.py                 FastAPI app, SOS webhook, VAPI webhook, log endpoints
+  models/                 User, EmergencyContact, TravelHistory, EmergencyLog
+  routes/                 /auth, /user, /user/emergency-contacts
+  services/               VAPI, WhatsApp, users, contacts, travel
+  schemas/                Pydantic request/response models
+frontend/                 Static web client (login, profile, contacts)
+emergency_app/            Flutter client for iOS/Android
+QUICKSTART.md             Walkthrough of the prototype as it was demoed
+FLUTTER_CONVERSION_GUIDE.md  Notes on moving the web UI to Flutter
+VAPI_TIMEOUT_TROUBLESHOOTING.md  Diagnosing VAPI call timeouts
+test_vapi_*.py, test_whatsapp_fallback.py  Manual integration probes
+```
 
-### Backend Setup
+## Quick start
 
-1. Navigate to the backend directory:
-   ```bash
-   cd backend
-   ```
-
-2. Create a virtual environment:
-   ```bash
-   python -m venv venv
-   ```
-
-3. Activate the virtual environment:
-   - On Linux/Mac:
-     ```bash
-     source venv/bin/activate
-     ```
-   - On Windows:
-     ```bash
-     venv\Scripts\activate
-     ```
-
-4. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-5. Create a `.env` file from the example:
-   ```bash
-   cp .env.example .env
-   ```
-   
-   Edit the `.env` file and add your configuration values.
-
-6. Run the backend server:
-   ```bash
-   uvicorn main:app --reload
-   ```
-
-### Frontend Setup
-
-The frontend consists of static HTML/CSS/JS files. For development, you can serve them using any local server:
+Requires Python 3.10+.
 
 ```bash
-cd frontend
-python -m http.server 8080
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env          # add Twilio/VAPI credentials, or leave placeholder values
+uvicorn backend.main:app --reload --port 8000
 ```
 
-Or use live-server if you have Node.js installed:
+The backend serves the web client itself, so opening <http://localhost:8000> is enough — no separate frontend server is required. API docs: <http://localhost:8000/docs>.
+
+The Flutter client runs independently:
+
 ```bash
-npm install -g live-server
-cd frontend
-live-server
+cd emergency_app
+flutter pub get
+flutter run
 ```
 
-## Environment Variables
+Set `baseUrl` in `emergency_app/lib/config/api_config.dart` to match your backend (`10.0.2.2` for the Android emulator, your LAN IP for a physical device).
 
-Create a `.env` file based on `.env.example` with the following variables:
+## API
 
-- `DATABASE_URL`: Database connection string
-- `SECRET_KEY`: JWT secret key
-- `ALGORITHM`: JWT algorithm (default: HS256)
-- `ACCESS_TOKEN_EXPIRE_MINUTES`: Token expiration time
-- `TWILIO_ACCOUNT_SID`: Twilio Account SID
-- `TWILIO_AUTH_TOKEN`: Twilio Auth Token
-- `TWILIO_PHONE_NUMBER`: Twilio phone number
-- `VAPI_API_KEY`: VAPI API key (optional)
-- `VAPI_WEBHOOK_SECRET`: VAPI webhook secret (optional)
-- `WHATSAPP_BUSINESS_ACCOUNT_ID`: WhatsApp Business Account ID
-- `WHATSAPP_ACCESS_TOKEN`: WhatsApp Access Token
-- `NGROK_AUTH_TOKEN`: Ngrok authentication token
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/auth/login` · `/auth/logout` | Session handling |
+| `GET` `PUT` | `/user/profile` | Read or update the traveller profile |
+| `GET` `PUT` | `/user/emergency-contacts` | Ordered emergency contacts |
+| `POST` | `/emergency/webhook` | Trigger an SOS for a user |
+| `GET` | `/emergency/logs` | Paginated emergency log |
+| `POST` | `/vapi/webhook` | Call-status callback from VAPI |
+| `GET` | `/health` | Liveness |
 
-## API Endpoints
+## Configuration
 
-The backend provides the following main endpoints:
+Copy `.env.example` to `.env` in the repository root (the backend loads it explicitly from there):
 
-- `POST /auth/login` - User authentication
-- `POST /auth/logout` - User logout
-- `GET /users/me` - Get current user info
-- `PUT /users/update` - Update user info
-- `GET /contacts` - Get user's emergency contacts
-- `POST /contacts` - Add emergency contact
-- `POST /emergency/webhook` - Emergency signal webhook
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | SQLAlchemy URL; defaults to local SQLite |
+| `SECRET_KEY`, `ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES` | JWT settings |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_MESSAGING_SERVICE_SID` | WhatsApp delivery |
+| `VAPI_API_KEY`, `VAPI_ASSISTANT_ID`, `VAPI_PHONE_NUMBER_ID` | Voice calls |
+| `VAPI_WEBHOOK_SECRET` | Verification of VAPI callbacks |
 
-## Emergency Signaling
+Leaving the Twilio/VAPI values as placeholders is supported for UI work: the SOS flow records the attempt and logs the failure instead of crashing.
 
-The system supports triggering emergency signals through multiple channels:
+## Demo data
 
-1. **WhatsApp**: Send "SOS" or "HELP" to the registered number
-2. **Web Interface**: Click the emergency button on the website
-3. **Voice Call**: Through integrated VAPI system
-4. **Mobile App**: Via the mobile application (when implemented)
+The backend seeds mock travellers and contacts on first run. Sign in with `haile` / `1234` (or `traveler1` / `1234`). These credentials exist for the demo only — delete the seeding calls in `backend/main.py` before deploying anywhere real.
 
-When an emergency signal is triggered, the system:
-1. Identifies the user based on phone number or other identifiers
-2. Retrieves user information and location data
-3. Sends notifications to all emergency contacts
-4. Logs the incident for review
+## Further documentation
 
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-## License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## Support
-
-For support, please open an issue in the GitHub repository or contact the project maintainers.
+| Document | Contents |
+|---|---|
+| [`QUICKSTART.md`](QUICKSTART.md) | Original end-to-end walkthrough of the prototype |
+| [`emergency_app/README.md`](emergency_app/README.md) | Flutter client setup |
+| [`VAPI_TIMEOUT_TROUBLESHOOTING.md`](VAPI_TIMEOUT_TROUBLESHOOTING.md) | Diagnosing VAPI call timeouts |
+| [`livekit_emergency_agent`](https://github.com/Haileyesus42/livekit_emergency_agent) | Current voice-calling implementation |
